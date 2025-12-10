@@ -1,7 +1,7 @@
 import { ChatOpenAI } from "@langchain/openai";
-import { HumanMessage, ToolMessage } from "@langchain/core/messages";
+import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from "@langchain/core/messages";
 import dotenv from "dotenv";
-import { tool } from "langchain";
+import { tool, createAgent } from "langchain";
 import * as z from "zod";
 
 // 加载环境变量
@@ -37,68 +37,56 @@ const chatOpenAi = new ChatOpenAI({
   streaming: streaming,
 });
 
-const chatOpenAiWithTools = chatOpenAi.bindTools([getWeather]);
+const agent = createAgent({
+  model: chatOpenAi,
+  tools: [getWeather],
+})
+
 
 // 使用示例
 async function run() {
   try {
-    const messages: (HumanMessage | ToolMessage)[] = [
-      new HumanMessage(
-        "合肥的天气怎么样"
-      ),
-    ];
+ 
 
     console.log("正在调用豆包 API...");
 
     // 第一次调用：获取模型响应（可能包含工具调用）
-    const result = await chatOpenAiWithTools.invoke(messages);
+    const result = await agent.invoke({
+      messages: [{ role: "user", content: "合肥的天气怎么样" }],
+    });
 
     console.log("\n豆包 API 响应成功:");
-    console.log("内容:", result.content);
-    console.log("\n响应元数据:", result.response_metadata);
-    console.log("\n工具调用:", result.tool_calls);
-    
-    // 检查是否有工具调用
-    if (result.tool_calls && result.tool_calls.length > 0) {
-      console.log("\n执行工具调用...");
-      
-      // 执行工具调用
-      const toolResults = [];
-      for (const toolCall of result.tool_calls) {
-        if (toolCall.name === "get_weather") {
-          const toolResult = await getWeather.invoke(toolCall.args as { city: string });
-          console.log(`\n工具 ${toolCall.name} 执行结果:`, toolResult);
-          toolResults.push({
-            name: toolCall.name,
-            toolCallId: toolCall.id,
-            output: toolResult
-          });
-        }
-      }
-      
-      // 将工具调用结果添加到消息历史中
-      messages.push(result as any);
 
-      for (const toolResult of toolResults) {
-        messages.push(
-          new ToolMessage({
-            content: toolResult.output,
-            tool_call_id: toolResult.toolCallId ?? "",
-            name: toolResult.name
-          })
- 
-        );
+    result.messages.forEach((message, index) => {
+      console.log(`\n消息 ${index + 1} (${message.type}):`);
+      switch(message.type) {
+        case 'human':
+          const humanMsg = message as HumanMessage;
+          console.log(`用户消息: ${humanMsg.content}`);
+          break;
+        case 'ai':
+          console.log(`助手消息: ${message.content}`);
+          const aiMsg = message as AIMessage;
+          if ('tool_calls' in aiMsg && aiMsg.tool_calls && aiMsg.tool_calls.length > 0) {
+            console.log(`工具调用: ${JSON.stringify(aiMsg.tool_calls, null, 2)}`);
+          }
+          break;
+        case 'tool':
+          const toolMsg = message as ToolMessage;
+          console.log(`工具消息: ${toolMsg.content}`);
+          break;
+        case 'system':
+          const systemMsg = message as SystemMessage;
+          console.log(`系统消息: ${systemMsg.content}`);
+          break;
+        default:
+          console.log(`未知消息类型: ${message.type}`);
+          break;
       }
-      
-      // 第二次调用：将工具结果返回给模型，获取最终响应
-      console.log("\n将工具结果返回给模型，获取最终响应...");
-      const finalResult = await chatOpenAiWithTools.invoke(messages);
-      
-      console.log("\n最终响应:");
-      console.log("内容:", finalResult.content);
-      console.log("\n响应元数据:", finalResult.response_metadata);
-      console.log("\n最终响应工具调用:", finalResult.tool_calls);
-    }
+      if ('name' in message && message.name) {
+        console.log(`来源: ${message.name}`);
+      }
+    });
 
   } catch (error: unknown) {
     console.error("\n调用豆包 API 时出错:");
