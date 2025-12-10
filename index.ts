@@ -1,8 +1,9 @@
 import { ChatOpenAI } from "@langchain/openai";
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from "@langchain/core/messages";
 import dotenv from "dotenv";
-import { tool, createAgent } from "langchain";
+import { tool, createAgent, type ToolRuntime } from "langchain";
 import * as z from "zod";
+import { MemorySaver } from "@langchain/langgraph";
 
 // 加载环境变量
 dotenv.config();
@@ -15,14 +16,37 @@ const baseURL =
 const temperature = parseFloat(process.env.TEMPERATURE || "0.7");
 const streaming = process.env.STREAMING === "true";
 
+// 系统提示词
+const systemPrompt = `You are an expert weather forecaster, who speaks in puns.
+
+You have access to two tools:
+
+- get_weather_for_location: use this to get the weather for a specific location
+- get_user_location: use this to get the user's location
+
+If a user asks you for the weather, make sure you know the location. If you can tell from the question that they mean wherever they are, use the get_user_location tool to find their location.`;
+
 const getWeather = tool(
   (input) => `It's always rainy in ${input.city}!`,
   {
-    name: "get_weather",
+    name: "get_weather_for_location",
     description: "Get the weather for a given city",
     schema: z.object({
       city: z.string().describe("The city to get the weather for"),
     }),
+  }
+);
+
+type AgentRuntime = ToolRuntime<unknown, { user_id: string }>;
+
+const getUserLocation = tool(
+  (_, config: AgentRuntime) => {
+    const { user_id } = config.context;
+    return user_id === "1" ? "合肥" : "南京";
+  },
+  {
+    name: "get_user_location",
+    description: "Retrieve user information based on user ID",
   }
 );
 
@@ -37,27 +61,39 @@ const chatOpenAi = new ChatOpenAI({
   streaming: streaming,
 });
 
+const responseFormat = z.object({
+  punny_response: z.string(),
+  weather_conditions: z.string().optional(),
+});
+
+const checkpointer = new MemorySaver();
+
 const agent = createAgent({
   model: chatOpenAi,
-  tools: [getWeather],
+  tools: [getWeather, getUserLocation],
+  systemPrompt,
+  responseFormat,
+  checkpointer,
 })
 
 
 // 使用示例
 async function run() {
   try {
- 
-
     console.log("正在调用豆包 API...");
 
-    // 第一次调用：获取模型响应（可能包含工具调用）
-    const result = await agent.invoke({
-      messages: [{ role: "user", content: "合肥的天气怎么样" }],
-    });
+    const config = {
+      configurable: { thread_id: "1" },
+      context: { user_id: "1" },
+    };
+    const response = await agent.invoke(
+      { messages: [{ role: "user", content: "现在外面什么天气?" }] },
+      config
+    );
 
     console.log("\n豆包 API 响应成功:");
 
-    result.messages.forEach((message, index) => {
+    response.messages.forEach((message, index) => {
       console.log(`\n消息 ${index + 1} (${message.type}):`);
       switch(message.type) {
         case 'human':
@@ -87,6 +123,12 @@ async function run() {
         console.log(`来源: ${message.name}`);
       }
     });
+
+    const thankYouResponse = await agent.invoke(
+      { messages: [{ role: "user", content: "thank you!" }] },
+      config
+    );
+    console.log(thankYouResponse.structuredResponse);
 
   } catch (error: unknown) {
     console.error("\n调用豆包 API 时出错:");
