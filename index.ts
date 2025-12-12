@@ -13,9 +13,8 @@ dotenv.config()
 
 // 从环境变量读取 API 配置（推荐生产环境使用）
 const apiKey = process.env.API_KEY
-const model = process.env.MODEL_NAME || 'doubao-seed-1-6-lite-251015'
-const baseURL =
-  process.env.API_BASE_URL || 'https://ark.cn-beijing.volces.com/api/v3'
+const model = process.env.MODEL_NAME
+const baseURL = process.env.API_BASE_URL
 const temperature = parseFloat(process.env.TEMPERATURE || '0.7')
 const streaming = process.env.STREAMING === 'true'
 
@@ -31,13 +30,13 @@ If a user asks you for the weather, make sure you know the location. If you can 
 
 // 使用豆包 API 的配置示例
 const chatOpenAi = new ChatOpenAI({
-  model: model,
-  apiKey: apiKey || '54ddf437-b287-40d7-8fe6-cb5ba92ae7ed',
+  model,
+  apiKey,
   configuration: {
-    baseURL: baseURL,
+    baseURL,
   },
-  temperature: temperature,
-  streaming: streaming,
+  temperature,
+  streaming,
 })
 
 const responseFormat = z.object({
