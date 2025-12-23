@@ -4,11 +4,11 @@ import { z } from 'zod'
 export const numberSheep = tool(
   (input) => {
     const { count } = input
-    let sheeps = ''
+    let sheeps = []
     for (let i = 1; i <= count; i++) {
-      sheeps += `${i}只羊 🐑\n`
+      sheeps.push(`${i}只羊`)
     }
-    return `开始数羊啦～\n${sheeps}\n晚安，祝你好梦😊`
+    return sheeps
   },
   {
     name: 'number_sheep',

@@ -59,22 +59,6 @@ const agent = createAgent({
   middleware: [handleToolErrors],
 })
 
-// 检测用户输入是否需要数羊
-function isSheepCountingRequest(content: string): boolean {
-  const sheepKeywords = ['数羊', '睡不着', '失眠', '帮助入睡', '睡觉', '晚安']
-  return sheepKeywords.some((keyword) => content.includes(keyword))
-}
-
-// 直接调用数羊工具
-async function handleSheepCounting(content: string) {
-  // 默认数20只羊
-  const count = 1000
-  const result = await numberSheep.invoke({ count })
-  console.log('\n数羊功能已触发:')
-  console.log('工具消息:', result)
-  return result
-}
-
 // 使用示例
 async function run() {
   try {
@@ -88,25 +72,60 @@ async function run() {
     // 测试数羊功能
     const userInput = '我睡不着，你能帮我数羊吗？'
 
-    // 检查用户输入是否需要数羊
-    if (isSheepCountingRequest(userInput)) {
-      // 直接调用数羊工具
-      await handleSheepCounting(userInput)
-    } else {
-      // 使用AI代理处理其他请求
-      console.log('正在调用豆包 API...')
-      const response = await agent.invoke(
-        { messages: [{ role: 'user', content: userInput }] },
-        config
-      )
+    // 所有请求都通过AI代理处理
+    console.log('正在调用豆包 API...')
+    const response = await agent.invoke(
+      { messages: [{ role: 'user', content: userInput }] },
+      config
+    )
 
-      console.log('\n豆包 API 响应成功:')
-      response.messages.forEach((message) => {
+    console.log('\n豆包 API 响应成功:')
+
+    // 检查是否包含数羊工具的结果
+    const hasSheepToolResult = response.messages.some(
+      (message) => message.type === 'tool' && message.name === 'number_sheep'
+    )
+
+    if (hasSheepToolResult) {
+      // 处理数羊工具的结果
+      for (const message of response.messages) {
+        if (message.type === 'tool' && message.name === 'number_sheep') {
+          try {
+            // 尝试解析数羊工具返回的数组
+            let sheepArray = message.content
+            if (typeof sheepArray === 'string') {
+              sheepArray = JSON.parse(sheepArray)
+            }
+
+            if (Array.isArray(sheepArray)) {
+              console.log('\n自定义数羊结果处理:')
+              console.log(`共数了 ${sheepArray.length} 只羊:`)
+
+              // 自定义逻辑：循环打印每只羊
+              for (let index = 0; index < sheepArray.length; index++) {
+                const sheep = sheepArray[index]
+                console.log(`第 ${index + 1} 只: ${sheep}`)
+                // 可以添加延时效果
+                await new Promise((resolve) => setTimeout(resolve, 1000))
+              }
+
+              console.log('\n数羊完成，祝您晚安！')
+              // 数羊处理完成后，跳过后续的AI消息处理
+              return
+            }
+          } catch (error) {
+            console.error('解析数羊结果失败:', error)
+          }
+        }
+      }
+    } else {
+      // 没有数羊工具的结果，正常处理所有消息
+      response.messages.forEach(async (message) => {
         formatMsg(message)
       })
     }
   } catch (error: unknown) {
-    console.error('\n调用豆包 API 时出错:')
+    console.error('\n处理请求时出错:')
     // 检查 error 是否为对象类型
     const errorObj = error as Record<string, unknown>
     if (errorObj.status === 401) {
