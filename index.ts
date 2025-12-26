@@ -1,12 +1,17 @@
 import { ChatOpenAI } from '@langchain/openai'
 import dotenv from 'dotenv'
-import { createAgent } from 'langchain'
+import {
+  createAgent,
+  summarizationMiddleware,
+  providerStrategy,
+} from 'langchain'
 import * as z from 'zod'
 import { MemorySaver } from '@langchain/langgraph'
 import { getWeather } from './tools/getWeather'
 import { getUserLocation } from './tools/getUserLocation'
 import { numberSheep } from './tools/numberSheep'
 import { formatMsg } from './utils/msgFormat'
+import { loggingMiddleware } from './middlewares/loggingMiddleware'
 import { handleToolErrors } from './middlewares/toolErrorHandler'
 
 // 加载环境变量
@@ -30,7 +35,7 @@ const systemPrompt = `你是一位全能专家，同时也会通过数羊来帮�
 
 如果用户询问天气，确保你知道地点。如果从问题中可以看出他们指的是自己所在的位置，使用get_user_location工具查找他们的位置。
 
-如果用户提到需要数羊或需要帮助入睡，使用number_sheep工具并选择合适的数量（通常在10-20之间）。`
+如果用户提到需要数羊或需要帮助入睡，使用number_sheep工具并选择合适的数量（通常在50-100之间）。`
 
 // 使用豆包 API 的配置示例
 const chatOpenAi = new ChatOpenAI({
@@ -43,12 +48,18 @@ const chatOpenAi = new ChatOpenAI({
   streaming,
 })
 
-const responseFormat = z.object({
-  punny_response: z.string(),
-  weather_conditions: z.string().optional(),
-})
+const responseFormat = providerStrategy(
+  z.object({
+    punny_response: z.string(),
+    weather_conditions: z.string().optional(),
+  })
+)
 
 const checkpointer = new MemorySaver()
+
+const contextSchema = z.object({
+  userName: z.string().describe('The username of the user'),
+})
 
 const agent = createAgent({
   model: chatOpenAi,
@@ -56,7 +67,13 @@ const agent = createAgent({
   systemPrompt,
   responseFormat,
   checkpointer,
-  middleware: [handleToolErrors],
+  middleware: [
+    handleToolErrors,
+    loggingMiddleware,
+    summarizationMiddleware({ model: chatOpenAi }),
+  ],
+
+  contextSchema,
 })
 
 // 使用示例
@@ -66,7 +83,7 @@ async function run() {
 
     const config = {
       configurable: { thread_id: '1' },
-      context: { user_id: '1' },
+      context: { userName: '张三' },
     }
 
     // 测试数羊功能
