@@ -14,6 +14,8 @@ interface ProgressState {
   processed: string[]
   errors: { name: string; error: string }[]
   lastProcessed?: string
+  cursorPosition: number
+  totalProcessed: number
 }
 
 const PROGRESS_FILE = path.join(__dirname, '.genimage-progress.json')
@@ -40,12 +42,19 @@ function loadProgress(): ProgressState {
   try {
     if (fs.existsSync(PROGRESS_FILE)) {
       const data = fs.readFileSync(PROGRESS_FILE, 'utf-8')
-      return JSON.parse(data)
+      const progress = JSON.parse(data)
+      return {
+        processed: progress.processed || [],
+        errors: progress.errors || [],
+        lastProcessed: progress.lastProcessed,
+        cursorPosition: progress.cursorPosition || 0,
+        totalProcessed: progress.totalProcessed || 0,
+      }
     }
   } catch (error) {
     console.warn('Failed to load progress file:', error)
   }
-  return { processed: [], errors: [] }
+  return { processed: [], errors: [], cursorPosition: 0, totalProcessed: 0 }
 }
 
 function saveProgress(progress: ProgressState): void {
@@ -56,13 +65,36 @@ function saveProgress(progress: ProgressState): void {
   }
 }
 
-async function getFoodItems(): Promise<FoodItem[]> {
+async function* getFoodItemsBatch(
+  batchSize: number = 5,
+  offset: number = 0
+): AsyncGenerator<FoodItem[]> {
   const client = await pool.connect()
   try {
-    const result = await client.query<FoodItem>(
-      'SELECT name, image FROM food ORDER BY name'
+    await client.query('BEGIN')
+    const cursorName = `food_cursor_${Date.now()}`
+    await client.query(
+      `DECLARE ${cursorName} SCROLL CURSOR FOR SELECT name, image FROM food ORDER BY name`
     )
-    return result.rows
+
+    try {
+      if (offset > 0) {
+        await client.query(`MOVE ABSOLUTE ${offset} ${cursorName}`)
+      }
+
+      while (true) {
+        const result = await client.query<FoodItem>(
+          `FETCH ${batchSize} FROM ${cursorName}`
+        )
+        if (result.rows.length === 0) {
+          break
+        }
+        yield result.rows
+      }
+    } finally {
+      await client.query(`CLOSE ${cursorName}`)
+      await client.query('COMMIT')
+    }
   } finally {
     client.release()
   }
@@ -207,7 +239,6 @@ async function processFoodItem(
 
   progress.processed.push(food.name)
   progress.lastProcessed = food.name
-  saveProgress(progress)
 
   console.log(`Successfully processed: ${food.name}`)
   return true
@@ -218,54 +249,68 @@ async function main(): Promise<void> {
     console.log('Testing database connection...')
     await testConnection()
 
-    console.log('\nFetching all food items...')
-    const foodItems = await getFoodItems()
-    console.log(`Found ${foodItems.length} food items`)
-
+    console.log('\nFetching food items in batches...')
     const progress = loadProgress()
     console.log(
-      `\nProgress: ${progress.processed.length} already processed, ${progress.errors.length} errors`
+      `Progress: ${progress.processed.length} already processed, ${progress.errors.length} errors`
     )
+    console.log(`Resuming from cursor position: ${progress.cursorPosition}`)
 
     let processedCount = 0
     let skippedCount = 0
     let errorCount = progress.errors.length
+    let totalCount = progress.totalProcessed
+    let cursorPosition = progress.cursorPosition
 
-    for (const food of foodItems) {
-      try {
-        const processed = await processFoodItem(food, progress)
-        if (processed) {
-          processedCount++
-        } else {
-          skippedCount++
-        }
+    for await (const batch of getFoodItemsBatch(50, cursorPosition)) {
+      totalCount += batch.length
+      console.log(
+        `\nProcessing batch of ${batch.length} items (total: ${totalCount}, cursor: ${cursorPosition})`
+      )
 
-        if (processed) {
-          console.log(
-            'Waiting 30 seconds before next request (IPM limit: 2)...'
-          )
-          await sleep(30000)
-        }
+      for (const food of batch) {
+        cursorPosition++
+        try {
+          const processed = await processFoodItem(food, progress)
+          if (processed) {
+            processedCount++
+            progress.cursorPosition = cursorPosition
+            progress.totalProcessed = totalCount
+            saveProgress(progress)
+          } else {
+            skippedCount++
+          }
 
-        if (processedCount % 5 === 0) {
-          console.log(`\n=== Progress Update ===`)
-          console.log(`Processed: ${processedCount}/${foodItems.length}`)
-          console.log(`Skipped: ${skippedCount}`)
-          console.log(`Errors: ${errorCount}`)
+          if (processed) {
+            console.log(
+              'Waiting 30 seconds before next request (IPM limit: 2)...'
+            )
+            await sleep(30000)
+          }
+
+          if (processedCount % 5 === 0) {
+            console.log(`\n=== Progress Update ===`)
+            console.log(`Processed: ${processedCount}/${totalCount}`)
+            console.log(`Skipped: ${skippedCount}`)
+            console.log(`Errors: ${errorCount}`)
+            console.log(`Cursor position: ${cursorPosition}`)
+          }
+        } catch (error) {
+          console.error(`Error processing ${food.name}:`, error)
+          progress.errors.push({
+            name: food.name,
+            error: (error as Error).message,
+          })
+          progress.cursorPosition = cursorPosition
+          progress.totalProcessed = totalCount
+          saveProgress(progress)
+          errorCount++
         }
-      } catch (error) {
-        console.error(`Error processing ${food.name}:`, error)
-        progress.errors.push({
-          name: food.name,
-          error: (error as Error).message,
-        })
-        saveProgress(progress)
-        errorCount++
       }
     }
 
     console.log('\n=== Summary ===')
-    console.log(`Total items: ${foodItems.length}`)
+    console.log(`Total items: ${totalCount}`)
     console.log(`Processed: ${processedCount}`)
     console.log(`Skipped: ${skippedCount}`)
     console.log(`Errors: ${errorCount}`)
