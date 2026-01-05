@@ -262,7 +262,7 @@ async function main(): Promise<void> {
     let totalCount = progress.totalProcessed
     let cursorPosition = progress.cursorPosition
 
-    for await (const batch of getFoodItemsBatch(50, cursorPosition)) {
+    for await (const batch of getFoodItemsBatch(5, cursorPosition)) {
       totalCount += batch.length
       console.log(
         `\nProcessing batch of ${batch.length} items (total: ${totalCount}, cursor: ${cursorPosition})`
