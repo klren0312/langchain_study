@@ -16,6 +16,7 @@ interface ProgressState {
   lastProcessed?: string
   cursorPosition: number
   totalProcessed: number
+  totalItems?: number
 }
 
 const PROGRESS_FILE = path.join(__dirname, '.genimage-progress.json')
@@ -49,12 +50,19 @@ function loadProgress(): ProgressState {
         lastProcessed: progress.lastProcessed,
         cursorPosition: progress.cursorPosition || 0,
         totalProcessed: progress.totalProcessed || 0,
+        totalItems: progress.totalItems,
       }
     }
   } catch (error) {
     console.warn('Failed to load progress file:', error)
   }
-  return { processed: [], errors: [], cursorPosition: 0, totalProcessed: 0 }
+  return {
+    processed: [],
+    errors: [],
+    cursorPosition: 0,
+    totalProcessed: 0,
+    totalItems: undefined,
+  }
 }
 
 function saveProgress(progress: ProgressState): void {
@@ -256,11 +264,29 @@ async function main(): Promise<void> {
     )
     console.log(`Resuming from cursor position: ${progress.cursorPosition}`)
 
+    // 获取总记录数
+    const client = await pool.connect()
+    let totalItems = 0
+    try {
+      const result = await client.query('SELECT COUNT(*) as count FROM food')
+      totalItems = parseInt(result.rows[0].count)
+      progress.totalItems = totalItems
+      console.log(`Total food items in database: ${totalItems}`)
+    } finally {
+      client.release()
+    }
+
     let processedCount = 0
     let skippedCount = 0
     let errorCount = progress.errors.length
     let totalCount = progress.totalProcessed
     let cursorPosition = progress.cursorPosition
+
+    // 如果游标位置已超过总记录数，直接退出
+    if (cursorPosition >= totalItems) {
+      console.log('\nAll items already processed! Exiting.')
+      return
+    }
 
     for await (const batch of getFoodItemsBatch(5, cursorPosition)) {
       totalCount += batch.length
@@ -279,6 +305,12 @@ async function main(): Promise<void> {
             saveProgress(progress)
           } else {
             skippedCount++
+          }
+
+          // 如果已处理完所有记录，退出循环
+          if (cursorPosition >= totalItems) {
+            console.log('\nAll items processed! Exiting.')
+            return
           }
 
           if (processed) {
