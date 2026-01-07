@@ -79,29 +79,16 @@ async function* getFoodItemsBatch(
 ): AsyncGenerator<FoodItem[]> {
   const client = await pool.connect()
   try {
-    await client.query('BEGIN')
-    const cursorName = `food_cursor_${Date.now()}`
-    await client.query(
-      `DECLARE ${cursorName} SCROLL CURSOR FOR SELECT name, image FROM food ORDER BY name`
-    )
-
-    try {
-      if (offset > 0) {
-        await client.query(`MOVE ABSOLUTE ${offset} ${cursorName}`)
+    while (true) {
+      const result = await client.query<FoodItem>(
+        'SELECT name, image FROM food ORDER BY name LIMIT $1 OFFSET $2',
+        [batchSize, offset]
+      )
+      if (result.rows.length === 0) {
+        break
       }
-
-      while (true) {
-        const result = await client.query<FoodItem>(
-          `FETCH ${batchSize} FROM ${cursorName}`
-        )
-        if (result.rows.length === 0) {
-          break
-        }
-        yield result.rows
-      }
-    } finally {
-      await client.query(`CLOSE ${cursorName}`)
-      await client.query('COMMIT')
+      yield result.rows
+      offset += batchSize
     }
   } finally {
     client.release()
@@ -300,12 +287,14 @@ async function main(): Promise<void> {
           const processed = await processFoodItem(food, progress)
           if (processed) {
             processedCount++
-            progress.cursorPosition = cursorPosition
-            progress.totalProcessed = totalCount
-            saveProgress(progress)
           } else {
             skippedCount++
           }
+
+          // 无论是否处理成功，都更新进度信息
+          progress.cursorPosition = cursorPosition
+          progress.totalProcessed = totalCount
+          saveProgress(progress)
 
           // 如果已处理完所有记录，退出循环
           if (cursorPosition >= totalItems) {
@@ -333,6 +322,7 @@ async function main(): Promise<void> {
             name: food.name,
             error: (error as Error).message,
           })
+          // 错误处理时也更新进度信息
           progress.cursorPosition = cursorPosition
           progress.totalProcessed = totalCount
           saveProgress(progress)
