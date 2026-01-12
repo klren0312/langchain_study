@@ -4,6 +4,7 @@ node_modules/
 # Build output
 dist/
 build/
+images/
 
 # Environment variables
 .env
@@ -41,3 +42,5 @@ coverage/
 *.tmp
 *.temp
 .cache/
+
+.genimage-progress.json

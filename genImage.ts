@@ -20,6 +20,7 @@ interface ProgressState {
 }
 
 const PROGRESS_FILE = path.join(__dirname, '.genimage-progress.json')
+const IMAGES_DIR = path.join(__dirname, 'images')
 
 console.log(process.env.DB_HOST)
 const poolConfig: PoolConfig = {
@@ -39,17 +40,17 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function loadProgress(): ProgressState {
+function loadProgress(clearErrors: boolean = false): ProgressState {
   try {
     if (fs.existsSync(PROGRESS_FILE)) {
       const data = fs.readFileSync(PROGRESS_FILE, 'utf-8')
       const progress = JSON.parse(data)
       return {
         processed: progress.processed || [],
-        errors: progress.errors || [],
+        errors: clearErrors ? [] : progress.errors || [],
         lastProcessed: progress.lastProcessed,
-        cursorPosition: progress.cursorPosition || 0,
-        totalProcessed: progress.totalProcessed || 0,
+        cursorPosition: clearErrors ? 0 : progress.cursorPosition || 0,
+        totalProcessed: clearErrors ? 0 : progress.totalProcessed || 0,
         totalItems: progress.totalItems,
       }
     }
@@ -71,6 +72,25 @@ function saveProgress(progress: ProgressState): void {
   } catch (error) {
     console.warn('Failed to save progress:', error)
   }
+}
+
+function ensureImagesDirExists(): void {
+  if (!fs.existsSync(IMAGES_DIR)) {
+    fs.mkdirSync(IMAGES_DIR, { recursive: true })
+    console.log(`Created images directory: ${IMAGES_DIR}`)
+  }
+}
+
+function base64ToFile(base64: string, filename: string): string {
+  // 移除base64前缀（如果有）
+  const base64Data = base64.replace(
+    /^data:image\/(png|jpeg|jpg|gif);base64,/,
+    ''
+  )
+  const buffer = Buffer.from(base64Data, 'base64')
+  const filePath = path.join(IMAGES_DIR, filename)
+  fs.writeFileSync(filePath, buffer)
+  return filename
 }
 
 async function* getFoodItemsBatch(
@@ -198,12 +218,28 @@ async function updateFoodImage(
   }
 }
 
+async function updateFoodImageFilename(
+  name: string,
+  filename: string
+): Promise<void> {
+  const client = await pool.connect()
+  try {
+    await client.query('UPDATE food SET image = $1 WHERE name = $2', [
+      filename,
+      name,
+    ])
+  } finally {
+    client.release()
+  }
+}
+
 async function processFoodItem(
   food: FoodItem,
   progress: ProgressState
 ): Promise<boolean> {
-  if (food.image) {
-    console.log(`Skipping ${food.name} (image already exists)`)
+  // 只跳过已经是文件名的情况（长度小于100）
+  if (food.image && food.image.length < 100) {
+    console.log(`Skipping ${food.name} (already has filename)`)
     return false
   }
 
@@ -239,12 +275,59 @@ async function processFoodItem(
   return true
 }
 
+async function processBase64ToFile(
+  food: FoodItem,
+  progress: ProgressState
+): Promise<boolean> {
+  if (!food.image || food.image.length < 100) {
+    // 已经是文件名或者图片数据不完整
+    console.log(
+      `Skipping ${food.name} (already has filename or no base64 data)`
+    )
+    return false
+  }
+
+  if (progress.processed.includes(food.name)) {
+    console.log(`Skipping ${food.name} (already processed)`)
+    return false
+  }
+
+  console.log(`\nProcessing: ${food.name}`)
+  console.log('Converting base64 to file...')
+
+  try {
+    // 生成唯一的文件名，替换斜杠和特殊字符
+    const filename = `${food.name.replace(/[\s/\\:*?"<>|]/g, '_').toLowerCase()}_${Date.now()}.jpg`
+    base64ToFile(food.image, filename)
+
+    console.log('Updating database with filename...')
+    await updateFoodImageFilename(food.name, filename)
+
+    progress.processed.push(food.name)
+    progress.lastProcessed = food.name
+
+    console.log(`Successfully processed: ${food.name}`)
+    return true
+  } catch (error) {
+    console.error(`Failed to process ${food.name}:`, error)
+    progress.errors.push({
+      name: food.name,
+      error: (error as Error).message,
+    })
+    return false
+  }
+}
+
 async function main(): Promise<void> {
   try {
     console.log('Testing database connection...')
     await testConnection()
 
+    // 确保图片目录存在
+    ensureImagesDirExists()
+
     console.log('\nFetching food items in batches...')
+    // 加载现有进度，不清空错误数据
     const progress = loadProgress()
     console.log(
       `Progress: ${progress.processed.length} already processed, ${progress.errors.length} errors`
@@ -284,7 +367,8 @@ async function main(): Promise<void> {
       for (const food of batch) {
         cursorPosition++
         try {
-          const processed = await processFoodItem(food, progress)
+          // 处理base64转换为文件
+          const processed = await processBase64ToFile(food, progress)
           if (processed) {
             processedCount++
           } else {
@@ -300,13 +384,6 @@ async function main(): Promise<void> {
           if (cursorPosition >= totalItems) {
             console.log('\nAll items processed! Exiting.')
             return
-          }
-
-          if (processed) {
-            console.log(
-              'Waiting 30 seconds before next request (IPM limit: 2)...'
-            )
-            await sleep(30000)
           }
 
           if (processedCount % 5 === 0) {
@@ -351,7 +428,37 @@ async function main(): Promise<void> {
   }
 }
 
+async function checkUnprocessedImages(): Promise<void> {
+  try {
+    console.log('Checking database for unprocessed base64 images...')
+    const client = await pool.connect()
+    try {
+      // 查询image字段长度超过100的记录（文件名通常不会这么长）
+      const result = await client.query(
+        'SELECT name, LENGTH(image) as image_length FROM food WHERE LENGTH(image) > 100 ORDER BY name'
+      )
+
+      console.log(`\nFound ${result.rows.length} records with base64 images:`)
+      result.rows.forEach((row, index) => {
+        console.log(`${index + 1}. ${row.name} (${row.image_length} bytes)`)
+      })
+
+      if (result.rows.length === 0) {
+        console.log('\nAll images have been converted to files!')
+      }
+    } finally {
+      client.release()
+    }
+  } catch (error) {
+    console.error('Error checking unprocessed images:', error)
+    throw error
+  } finally {
+    await pool.end()
+  }
+}
+
 if (require.main === module) {
+  // 运行转换函数
   main().catch((error) => {
     console.error('Fatal error:', error)
     process.exit(1)
