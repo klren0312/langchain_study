@@ -62,7 +62,7 @@ const contextSchema = z.object({
 })
 
 const agent = createAgent({
-  model: chatOpenAi,
+  model: chatOpenAi as any,
   tools: [getWeather, getUserLocation, numberSheep],
   systemPrompt,
   responseFormat,
@@ -70,7 +70,7 @@ const agent = createAgent({
   middleware: [
     handleToolErrors,
     loggingMiddleware,
-    summarizationMiddleware({ model: chatOpenAi }),
+    summarizationMiddleware({ model: chatOpenAi as any }),
   ],
 
   contextSchema,
